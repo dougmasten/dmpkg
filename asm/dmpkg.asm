@@ -403,9 +403,11 @@ dmpkg_load
         lsra                            ; B = whole pairs to drop (A = 0:
         rorb                            ; offset < 512), Z if none
         beq     @skip_odd
-@skip_loop
-        ldy     SDC_DATA                ; drop a pair: $FF4A then $FF4B
-        decb
+@skip_loop                              ; 14 cycles a pair (11 on a 6309 in
+        ldy     SDC_DATA                ; native mode, as the copy loop): drop
+        nop                             ; a pair: $FF4A then $FF4B. Without
+        decb                            ; the NOP, native is 10: 3.49us at
+                                        ; 2.86MHz, under the SDC's 3.6us
         bne     @skip_loop
 @skip_odd
         lda     dmpkg_desc.off+1,x

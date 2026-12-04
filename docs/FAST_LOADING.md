@@ -92,7 +92,8 @@ The SDC firmware's stream loop needs at least 3.6 µs a pair, and nothing makes 
 
 - **6309 native mode:** on real hardware it failed the header check every time, even with `DMPKG_DELAY` at 64. That delay only adds a wait before polling READY. The `LDD`s were 5 cycles (2.8 µs) apart.
 - **Occasional errors at full speed:** Rick at 1.79 MHz in emulation mode sometimes showed `LOAD ERROR 4` (`DMPKG_EHDR`). There the `LDD`s were 6 cycles (3.35 µs) apart. The first pair or two have some slack, so it only just failed, now and then.
-- **The fix:** a `MUL` (11 cycles, 1 byte) between the header reads. The copy loop takes 11 cycles a pair (6.1 µs at 1.79 MHz, fine up to about 3 MHz), and the skip and tail loops are slower still. The [stress test](HWTEST.md#stress-test) should now show no `E4`.
+- **The fix:** a `MUL` (11 cycles, 1 byte) between the header reads. The copy loop takes 11 cycles a pair (6.1 µs at 1.79 MHz, fine up to about 3 MHz), and the tail loop is slower still. The [stress test](HWTEST.md#stress-test) should now show no `E4`.
+- **The skip loop at turbo:** `dmpkg_load` drops the bytes before an asset's offset with `LDY $FF4A`/`DECB`/`BNE`: 12 cycles a pair, but 10 on a 6309 in native mode, which is 3.49 µs at 2.86 MHz. A soak test on a 6309 with a GIME-Z found it. It runs 64 loads a pass that start mid-block, and in native mode at turbo 57 of them came out shifted: the same number as the loads that skip 18 pairs or more. The ones that skip 8 pairs or fewer get through because the first reads after READY have some slack. Emulation mode was clean. A `NOP` makes it 14 cycles (11 in native mode, the same as the copy loop).
 - **So:** don't read two pairs closer than 3.6 µs apart, and a smaller `DMPKG_DELAY` would save 1.5% at most.
 
 ### What didn't help
