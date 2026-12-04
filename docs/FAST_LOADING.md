@@ -44,7 +44,16 @@ What sector reads have going for them is random access and writing: a program th
 
 ### Load in image order
 
-A stream only goes forward. When the next asset starts where the last one ended, `dmpkg_load` just carries on. Anything else is a *restart*: the stream stops and a new one starts at the asset's block, then skips to its offset. Each restart costs time (1.4 ms in the emulator; the hardware test's `RESTART MS` gives the real figure).
+A stream only goes forward. When the next asset starts where the last one ended, `dmpkg_load` just carries on. When it starts a little further on, in the same block or the next one, `dmpkg_load` reads on to it and drops the bytes in between. Anything else is a *restart*: the stream stops and a new one starts at the asset's block, then skips to its offset.
+
+The hardware test measured these on a CoCo 3 with a 6309, a GIME-Z and a CoCo SDC (firmware 129):
+
+| | 0.89 MHz | 1.79 MHz | 2.86 MHz |
+|---|---|---|---|
+| `BLOCK MS` (stream one block) | 3.6 | 1.9 | 1.3 |
+| `RESTART MS` (a restart's extra time) | 2.5 | 2.2 | 2.1 |
+
+A restart is mostly the SD card (about 1.9 ms whatever the CPU speed), so it costs more blocks the faster the CPU: 0.7 at 0.89 MHz, 1.2 at 1.79, 1.6 at turbo. Dropping a whole block in the skip loop costs about 4.3 ms at 0.89 MHz, 2.2 at 1.79 and 1.5 at turbo. So reading on is always faster within the block, about even or faster for the next block (slower only at 0.89 MHz, and only from early in the block), and slower two blocks on, which is why `dmpkg_load` stops there.
 
 - **Match the order:** list assets in the manifest in the order the loader loads them, and load them in that order. A loop over the descriptors (`ldx #FIRST`, then `leax DMPKG_DESC_SIZE,x` each time) keeps the two together.
 - **Check the layout:** `dmpkg list --map IMAGE --names REPORT` shows where each asset went, and whether a small one was packed out of order (see [Lessons learned](#placement-can-break-load-order)).

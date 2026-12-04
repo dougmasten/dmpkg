@@ -31,7 +31,7 @@ start
         ldy     #{hdr}
         jsr     dmpkg_open
         lbcs    fail
-        ldx     #FONT               in image order...
+        ldx     #FONT               the next block on from the header: read on
         jsr     dmpkg_load
         lbcs    fail
         ldx     #PALETTE            ...packed behind it, no restart expected
@@ -108,6 +108,40 @@ start
         jsr     dmpkg_open
         bcs     fail
         ldx     #FONT
+        jsr     dmpkg_load
+        bcs     fail
+        jsr     dmpkg_close
+        clra
+fail    sta     $0100
+        bra     done
+
+        include "dmpkg.asm"
+        include "assets.inc"
+        include "assettab.asm"
+"""
+
+
+GAP_ASM = r"""
+        org     $1000
+        bra     start
+done    bra     done                fixed at $1002 - harness stops here
+start
+        jsr     dmpkg_init          once, at start
+        lbcs    fail
+        ldx     #DMPKG_MountName
+        ldy     #{hdr}
+        jsr     dmpkg_open
+        bcs     fail
+        ldx     #FONT               next block on from the header: read on
+        jsr     dmpkg_load
+        bcs     fail
+        ldx     #LEVEL1             PALETTE left out: same block, 16 bytes
+        jsr     dmpkg_load          on, from odd offset 255 to odd 271
+        bcs     fail
+        ldx     #CODE               MAP left out: 4 blocks on, a restart
+        jsr     dmpkg_load
+        bcs     fail
+        ldx     #TITLE              next block on, from CODE's odd end
         jsr     dmpkg_load
         bcs     fail
         jsr     dmpkg_close
@@ -300,8 +334,8 @@ def run_all(ex, src):
     chk(err == 0, f"loader from the disk: no error (A=${err:02X})")
     check_assets(m, src, A, chk, "  ")
     starts = [e[1] for e in m.sdc.log if e[0] == "stream"]
-    chk(not any(e[0] == "mount" for e in m.sdc.log) and starts == [0, 1, 10],
-        f"  no mount; one restart, for aligned TITLE {starts}")
+    chk(not any(e[0] == "mount" for e in m.sdc.log) and starts == [0],
+        f"  no mount, no restart: FONT and aligned TITLE each the next block on {starts}")
     chk(m.sdc.stream is None and not m.sdc.cmdmode, "  closed, back in emulation mode")
 
     # ---- run 1: full load, out of image order, on the mounted disk, with
@@ -320,8 +354,8 @@ def run_all(ex, src):
     check_assets(m, src, A, chk)
     chk(m.peek(0x102, 2) == b"\x30\x00", "decb exec returned in U")
     starts = [e for e in m.sdc.log if e[0] == "stream"]
-    chk(starts == [("stream", 0), ("stream", 1), ("stream", 10), ("stream", 2), ("stream", 2)],
-        f"stream restarts only where needed {starts}")
+    chk(starts == [("stream", 0), ("stream", 10), ("stream", 2), ("stream", 2)],
+        f"stream restarts only where needed (FONT reads on from the header) {starts}")
     chk(m.peek(0x6400, 16) == src["palette.bin"],
         "PALETTE reloaded out of order (seek + skip 255 bytes)")
     chk(m.sdc.stream is None and not m.sdc.cmdmode, "closed, back in emulation mode")
@@ -349,6 +383,21 @@ def run_all(ex, src):
     chk(len(prog) - len(dprog) >= 17 + 60,
         f"  {len(prog) - len(dprog)} bytes smaller: 17 of state, the rest direct addressing")
 
+    # ---- run 1c: read-through: assets left out between loads, at 1.79 MHz
+    # and at turbo (the model's read timing checks the skip loop)
+    gprog, gdone = assemble(ex, build, "DMPKG_BuildID", src=GAP_ASM)
+    for mhz in (1.79, 2.864):
+        m = Machine(files_on_card, mounted="DEMO.DSK", mhz=mhz)
+        m.run(gprog, 0x1000, gdone)
+        starts = [e[1] for e in m.sdc.log if e[0] == "stream"]
+        t = src["title.gfx"]
+        ok = (m.peek(0x6000, 767) == src["font.bin"] and m.peek(0x6500, 1500) == src["level1.bin"]
+              and all(m.peek(a, len(d)) == d for a, d in A["CODE"].segs)
+              and bytes(m.phys[0x60001:0x60001 + len(t)]) == t)
+        chk(m.peek(0x100, 1) == b"\0" and ok and starts == [0, 9],
+            f"read-through at {mhz} MHz: FONT, LEVEL1 (same block) and TITLE (next block) "
+            f"read on, CODE restarts {starts}, bytes right")
+
     # ---- run 2: stale-image build_id check
     bprog, bdone = assemble(ex, build, "badid")
     m = Machine(files_on_card, mounted="DEMO.DSK")
@@ -369,7 +418,7 @@ def run_all(ex, src):
     m.run(rprog, 0x1000, rdone)
     rr = (m.peek(0x100, 1)[0], m.peek(0x6000, 767) == src["font.bin"],
           ("abort",) in m.sdc.log, m.sdc.streams_started)
-    chk(rr == (0, True, True, 4),                    # open, FONT, open, FONT
+    chk(rr == (0, True, True, 2),                    # each open; FONT reads on
         f"dmpkg_open while a stream runs: aborted by BUSY, reopened, FONT loads again {rr}")
 
     # ---- run 3: card hangs part way through TITLE (phys load): READY never

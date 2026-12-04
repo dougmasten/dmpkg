@@ -371,50 +371,49 @@ dmpkg_fail
 ; Exit        : CC.C clear: asset loaded; decb assets: U = exec address
 ;             : CC.C set  : A = error code (stream stopped)
 ; Destroys    : A, CC (U for decb assets)
-; Calls       : dmpkg_start, dmpkg_copy, dmpkg_getword, dmpkg_fail
-; Description : Loads the asset to its destination. If the stream is already
-;             : parked at the asset (packed assets loaded in image order) it
-;             : carries on; otherwise it restarts at the asset's block and drops
-;             : the bytes before its offset. Phys assets go through the MMU
-;             : window; decb assets follow their records.
+; Calls       : dmpkg_start, dmpkg_skipto, dmpkg_copy, dmpkg_getword,
+;             : dmpkg_fail
+; Description : Loads the asset to its destination. If the stream is running
+;             : and the asset starts ahead of it in the same block or the
+;             : next one, it reads on to the asset, dropping the bytes in
+;             : between; otherwise it restarts at the asset's block and drops
+;             : the bytes before its offset. (A restart costs about 2.1-2.5ms
+;             : on hardware, mostly the SD card; dropping a block about 1.5ms
+;             : at 2.86MHz, 2.2ms at 1.79MHz, so reading through two blocks
+;             : or more would cost more than it saves.) Phys assets go
+;             : through the MMU window; decb assets follow their records.
 ;------------------------------------------------------------------------------
 dmpkg_load
         pshs    b,x,y
-        ldb     dmpkg_live              ; is the stream already parked here?
+        tst     dmpkg_live              ; a stream running?
         beq     @seek
-        ldd     dmpkg_desc.blk,x
-        cmpd    dmpkg_blk
-        bne     @seek
-        lda     dmpkg_desc.blk+2,x
-        cmpa    dmpkg_blk+2
-        bne     @seek
-        ldd     dmpkg_desc.off,x
+        ldd     dmpkg_desc.blk+1,x      ; asset's block - stream's block
+        subd    dmpkg_blk+1             ; (24-bit: Y = low 16 bits)
+        tfr     d,y
+        lda     dmpkg_desc.blk,x
+        sbca    dmpkg_blk               ; (LDA and TFR leave the borrow)
+        bne     @seek                   ; behind, or 65536 blocks or more on
+        cmpy    #1
+        beq     @next                   ; the next block
+        bhi     @seek                   ; further on
+        ldd     dmpkg_desc.off,x        ; this block: ahead of the stream?
         cmpd    dmpkg_off
-        beq     @here
+        blo     @seek                   ; behind it
+        bra     @to
+@next   ldd     #512                    ; the rest of this block
+        jsr     dmpkg_skipto
+        bcc     @off
+@efar   lbra    @error                  ; (short BCSs below: 3 cycles, not 5)
 @seek   pshs    u
         lda     dmpkg_desc.blk,x
         ldu     dmpkg_desc.blk+1,x
         jsr     dmpkg_start
         puls    u
-        lbcs    @error
-        ldd     dmpkg_desc.off,x        ; skip to the asset's offset (0-511)
-        beq     @here
-        std     dmpkg_off               ; stream position once skipped
-        lsra                            ; B = whole pairs to drop (A = 0:
-        rorb                            ; offset < 512), Z if none
-        beq     @skip_odd
-@skip_loop                              ; 14 cycles a pair (11 on a 6309 in
-        ldy     SDC_DATA                ; native mode, as the copy loop): drop
-        nop                             ; a pair: $FF4A then $FF4B. Without
-        decb                            ; the NOP, native is 10: 3.49us at
-                                        ; 2.86MHz, under the SDC's 3.6us
-        bne     @skip_loop
-@skip_odd
-        lda     dmpkg_desc.off+1,x
-        lsra                            ; bit 0 (odd offset) into carry
-        bcc     @here
-        lda     SDC_DATA                ; odd: drop the pair's 1st byte, so
-@here                                   ; the next read is $FF4B
+        bcs     @efar
+@off    ldd     dmpkg_desc.off,x        ; on to the asset's offset (0-511)
+@to     bsr     dmpkg_skipto            ; (the JSR above is too far for BSR)
+        bcs     @efar
+@here
         lda     dmpkg_desc.flags,x
         bita    #DMPKG_F_DECB
         bne     @decb
@@ -426,8 +425,8 @@ dmpkg_load
         bmi     @phys
         ldx     dmpkg_desc.dest+1,x
         jsr     dmpkg_copy
-        bcs     @error
-        bra     @ok
+        bcc     @ok
+        bra     @error
 ; CoCo 3 physical load through the MMU window
 @phys   lda     DMPKG_MMUREG            ; window block before the load, put
         sta     dmpkg_msave             ; back after it
@@ -451,9 +450,15 @@ dmpkg_load
         sta     DMPKG_MMUREG
         clr     dmpkg_phys
         puls    a,cc
-        bcs     @error
-        bra     @ok
+        bcc     @ok
+        bra     @error
 ; decb records: [len.w addr.w data]... [0000 exec.w]
+@decb_end
+        jsr     dmpkg_getword           ; exec address
+        bcs     @error
+        tfr     d,u
+@ok     puls    b,x,y,pc                ; carry clear (success): every way
+                                        ; here is a BCC or past a BCS
 @decb   clr     dmpkg_left
 @decb_loop
         jsr     dmpkg_getword           ; D = length
@@ -464,16 +469,61 @@ dmpkg_load
         bcs     @error
         tfr     d,x
         jsr     dmpkg_copy
-        bcs     @error
-        bra     @decb_loop
-@decb_end
-        jsr     dmpkg_getword           ; exec address
-        bcs     @error
-        tfr     d,u
-@ok     andcc   #$fe                    ; clear carry (success)
-        puls    b,x,y,pc
+        bcc     @decb_loop
 @error  jsr     dmpkg_fail
         puls    b,x,y,pc
+
+;------------------------------------------------------------------------------
+; Function    : dmpkg_skipto
+; Entry       : Reg D = offset in the stream's block to move to, from
+;             :     dmpkg_off up to 512 (512: the start of the next block)
+; Exit        : CC.C clear: the next stream byte is the one at D
+;             : CC.C set  : A = error code
+; Destroys    : A, B, Y, CC
+; Calls       : dmpkg_waitready, dmpkg_nextblk
+; Description : Reads and drops the stream bytes up to D: one byte from $FF4B
+;             : if the stream is at an odd offset, pairs, then one byte from
+;             : $FF4A if D is odd, so the next read is $FF4B. Waits for READY
+;             : first if the block's first byte hasn't been read yet.
+;------------------------------------------------------------------------------
+dmpkg_skipto
+        std     dmpkg_chunk             ; the target (free outside dmpkg_copy)
+        cmpd    dmpkg_off
+        beq     @ok                     ; there already
+        tst     dmpkg_poll              ; new block: wait for the buffer
+        beq     @drop
+        jsr     dmpkg_waitready
+        bcs     @exit
+        clr     dmpkg_poll
+@drop   ldd     dmpkg_chunk
+        subd    dmpkg_off               ; D = bytes to drop (1-512)
+        lsr     dmpkg_off+1             ; odd offset? (dmpkg_off is set below)
+        bcc     @pairs
+        tst     SDC_DATA+1              ; drop the pair's 2nd byte
+        subd    #1
+@pairs  lsra                            ; D = pairs, 0-256 (B = 0 for 256);
+        rorb                            ; carry: a byte left over (odd target)
+        tsta                            ; (TST, LDY, NOP, DECB and BNE all
+        bne     @skip_loop              ; leave the carry alone)
+        tstb
+        beq     @last
+@skip_loop                              ; 14 cycles a pair (11 on a 6309 in
+        ldy     SDC_DATA                ; native mode, as the copy loop): drop
+        nop                             ; a pair: $FF4A then $FF4B. Without
+        decb                            ; the NOP, native is 10: 3.49us at
+                                        ; 2.86MHz, under the SDC's 3.6us
+        bne     @skip_loop
+@last   bcc     @at                     ; odd target: drop the pair's 1st
+        tst     SDC_DATA                ; byte, so the next read is $FF4B
+@at     ldd     dmpkg_chunk
+        cmpd    #512
+        bne     @set
+        jsr     dmpkg_nextblk           ; the end of the block
+        clra
+        clrb
+@set    std     dmpkg_off
+@ok     andcc   #$fe                    ; clear carry (success)
+@exit   rts
 
 ;------------------------------------------------------------------------------
 ; Function    : dmpkg_start

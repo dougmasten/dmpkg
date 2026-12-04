@@ -1,6 +1,6 @@
 # dmpkg runtime (`asm/dmpkg.asm`)
 
-The 6809 runtime a program assembles in to load assets from a dmpkg image through the CoCo SDC `STREAM` command. It's 928 bytes, plain 6809, and assembles unchanged with `--6309`. Include it with the two files `dmpkg build` writes (see [MANIFEST.md](MANIFEST.md#symbols) for the symbols they define):
+The 6809 runtime a program assembles in to load assets from a dmpkg image through the CoCo SDC `STREAM` command. It's 1002 bytes, plain 6809, and assembles unchanged with `--6309`. Include it with the two files `dmpkg build` writes (see [MANIFEST.md](MANIFEST.md#symbols) for the symbols they define):
 
 ```asm
         jsr     dmpkg_init          ; once, at start: SDC there, firmware 117+
@@ -60,7 +60,7 @@ Every call returns carry clear on success. On failure it returns carry set and t
 
 ## Loading
 
-`dmpkg_load` skips the restart when the stream is already sitting at the asset. Otherwise it restarts at the asset's block and skips its offset. Copies run in chunks capped by three things: the end of the 512-byte block, the bytes left, and the end of the MMU window. Inside a chunk X is the destination, Y points at `$FF4A` and U carries the data, so the inner loop copies 32 bytes per pass: 16 × `LDU ,Y / STU n,X` with 5-bit offsets (X points at the middle of the group), then one `ABX` (B holds 32) and a `DECA`/`BNE` pass counter, about 5.7 cycles per byte. The 0–31 byte tail goes 2 bytes at a time, counted in B. Odd offsets and odd lengths take one byte from `$FF4B` or `$FF4A`, so the A-then-B read order is always kept.
+`dmpkg_load` skips the restart when the asset starts ahead of the stream in the same block or the next one: it reads on, dropping the bytes in between (`dmpkg_skipto`). Otherwise it restarts at the asset's block and skips its offset. On hardware a restart costs about 2.1–2.5 ms, and dropping a whole block 1.5 ms at turbo or 2.2 ms at 1.79 MHz, so reading on two blocks or more wouldn't pay ([FAST_LOADING.md](FAST_LOADING.md#load-in-image-order)). Copies run in chunks capped by three things: the end of the 512-byte block, the bytes left, and the end of the MMU window. Inside a chunk X is the destination, Y points at `$FF4A` and U carries the data, so the inner loop copies 32 bytes per pass: 16 × `LDU ,Y / STU n,X` with 5-bit offsets (X points at the middle of the group), then one `ABX` (B holds 32) and a `DECA`/`BNE` pass counter, about 5.7 cycles per byte. The 0–31 byte tail goes 2 bytes at a time, counted in B. Odd offsets and odd lengths take one byte from `$FF4B` or `$FF4A`, so the A-then-B read order is always kept.
 
 **Phys loads:** the asset is mapped through the 8K window at `DMPKG_WINDOW` (default `$4000–$5FFF`). Its MMU register `DMPKG_MMUREG` is worked out from the window as the task 0 register `$FFA0 + DMPKG_WINDOW/$2000` (`$FFA2` by default). Define `DMPKG_MMUREG` yourself to use task 1. It must be an MMU register (`$FFA0–$FFAF`) for the same 8K slot as the window, so `$FFA2` or `$FFAA` for `$4000`. The window must be 8K-aligned and between `$2000` and `$C000`, or the include stops with an assembly error. The next 8K block is mapped every time the window fills. Afterwards the register is put back to the value it held before. Keep code, stack and the descriptor out of the window.
 
@@ -82,6 +82,6 @@ The runtime keeps 17 bytes of state, all `rmb`, in `asm/dmpkg_vars.asm`. `dmpkg.
 
 The file defines `DMPKG_VARS` the first time it's included and adds nothing after that, so the state is defined once, wherever the first include is. Don't define `DMPKG_VARS` yourself, or there's no state at all.
 
-lwasm then uses direct addressing for all 67 state accesses in the runtime. Each is a byte shorter and a cycle faster, so the code is 67 bytes smaller and the program saves the 17 bytes of state as well. DP must hold the `setdp` page whenever a dmpkg routine runs. The state needs no starting values, because `dmpkg_init` sets up the ones that matter, so the file can go in memory that isn't loaded.
+lwasm then uses direct addressing for all 74 state accesses in the runtime. Each is a byte shorter and a cycle faster, so the code is 74 bytes smaller and the program saves the 17 bytes of state as well. DP must hold the `setdp` page whenever a dmpkg routine runs. The state needs no starting values, because `dmpkg_init` sets up the ones that matter, so the file can go in memory that isn't loaded.
 
 On a disk image, mask interrupts before `dmpkg_init`; see [DISK.md](DISK.md#interrupts).
