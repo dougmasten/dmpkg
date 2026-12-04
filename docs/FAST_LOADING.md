@@ -66,7 +66,7 @@ A restart is mostly the SD card (about 1.9 ms whatever the CPU speed), so it cos
 
 ### Prefer raw assets
 
-A `decb` asset (a LOADM file) is read record by record: the record headers come through `dmpkg_getbyte`, and only the data goes through the fast copy. Convert a big program to raw `load:` or `phys:` assets, one per segment, as the repacks do. That also makes it easy to keep everything in image order.
+A `decb` asset (a LOADM file) is read record by record: the record headers come through `dmpkg_getbyte`, and only the data goes through the fast copy. Convert a big program to raw `load:` or `phys:` assets, one per segment, as the [coco-repacks](https://github.com/dougmasten/coco-repacks) repacks do. That also makes it easy to keep everything in image order.
 
 ### Run the CPU at 1.79 MHz, in 6809 mode
 
